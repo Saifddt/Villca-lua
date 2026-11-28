@@ -55,11 +55,12 @@ local BG, BTN = Color3.fromRGB(18,18,22), Color3.fromRGB(45,45,52)
 local TXT, ON = Color3.fromRGB(235,235,235), Color3.fromRGB(60,150,90)
 
 local main = Instance.new("Frame")
-main.Size = UDim2.new(0, 150, 0, 236)
+main.Size = UDim2.new(0, 160, 0, 250)
 main.Position = UDim2.new(0, 16, 0.2, 0)
 main.BackgroundColor3 = BG
-main.BackgroundTransparency = 0.4
+main.BackgroundTransparency = 0.35
 main.BorderSizePixel = 0
+main.Active = true
 main.Parent = gui
 Instance.new("UICorner", main).CornerRadius = UDim.new(0, 10)
 
@@ -67,24 +68,26 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -40, 0, 22)
 title.Position = UDim2.new(0, 8, 0, 2)
 title.BackgroundTransparency = 1
-title.Text = "milk"
+title.Text = "milk  (arrastra aqui)"
 title.TextColor3 = TXT
 title.Font = Enum.Font.GothamBold
-title.TextSize = 13
+title.TextSize = 11
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Parent = main
 
 local status = Instance.new("TextLabel")
-status.Size = UDim2.new(1, -12, 0, 14)
+status.Size = UDim2.new(1, -12, 0, 24)
 status.Position = UDim2.new(0, 8, 0, 22)
 status.BackgroundTransparency = 1
 status.Text = "cargando..."
-status.TextColor3 = Color3.fromRGB(180,180,190)
+status.TextColor3 = Color3.fromRGB(190,190,200)
 status.Font = Enum.Font.Gotham
-status.TextSize = 9
+status.TextSize = 10
+status.TextWrapped = true
 status.TextXAlignment = Enum.TextXAlignment.Left
-status.TextTruncate = Enum.TextTruncate.AtEnd
+status.TextYAlignment = Enum.TextYAlignment.Top
 status.Parent = main
+local function say(t) status.Text = tostring(t) end
 
 local bubble = Instance.new("TextButton")
 bubble.Size = UDim2.new(0, 42, 0, 42)
@@ -96,12 +99,13 @@ bubble.Font = Enum.Font.GothamBold
 bubble.TextSize = 18
 bubble.AutoButtonColor = false
 bubble.Visible = false
+bubble.Active = true
 bubble.Parent = gui
 Instance.new("UICorner", bubble).CornerRadius = UDim.new(1, 0)
 
 local scroll = Instance.new("ScrollingFrame")
-scroll.Size = UDim2.new(1, -12, 1, -42)
-scroll.Position = UDim2.new(0, 6, 0, 38)
+scroll.Size = UDim2.new(1, -12, 1, -52)
+scroll.Position = UDim2.new(0, 6, 0, 48)
 scroll.BackgroundTransparency = 1
 scroll.BorderSizePixel = 0
 scroll.ScrollBarThickness = 3
@@ -112,30 +116,52 @@ local sl = Instance.new("UIListLayout", scroll)
 sl.Padding = UDim.new(0, 4)
 sl.SortOrder = Enum.SortOrder.LayoutOrder
 
+local function isPress(i)
+	return i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1
+end
+
+-- boton con doble deteccion: Activated + toque manual (sin disparar al hacer scroll)
 local order = 0
 local function mk(text, parent, size, cb)
 	order += 1
 	local b = Instance.new("TextButton")
 	b.Size = size
 	b.BackgroundColor3 = BTN
-	b.BackgroundTransparency = 0.25
+	b.BackgroundTransparency = 0.2
 	b.TextColor3 = TXT
 	b.Font = Enum.Font.Gotham
 	b.TextSize = 11
 	b.Text = text
 	b.LayoutOrder = order
+	b.AutoButtonColor = true
+	b.Active = true
 	b.Parent = parent
 	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
 	if cb then
-		track(b.Activated:Connect(function()
+		local last = 0
+		local function fire()
+			local n = tick()
+			if n - last < 0.25 then return end
+			last = n
 			local ok, e = pcall(cb, b)
-			if not ok then status.Text = "err: " .. tostring(e):sub(1, 50) end
+			if ok then say(b.Text) else say("err: " .. tostring(e):sub(1, 70)) end
+		end
+		track(b.Activated:Connect(fire))
+		local startIn, startPos
+		track(b.InputBegan:Connect(function(i)
+			if isPress(i) then startIn, startPos = i, i.Position end
+		end))
+		track(b.InputEnded:Connect(function(i)
+			if i == startIn and startPos then
+				if (i.Position - startPos).Magnitude < 12 then fire() end
+				startIn, startPos = nil, nil
+			end
 		end))
 	end
 	return b
 end
 local function paint(b, on) b.BackgroundColor3 = on and ON or BTN end
-local FULL = UDim2.new(1, -6, 0, 26)
+local FULL = UDim2.new(1, -6, 0, 28)
 local function mkRow()
 	order += 1
 	local r = Instance.new("Frame")
@@ -161,6 +187,9 @@ local uiAim = mk("aimbot: off", scroll, FULL, function(b)
 	cfg.aim = not cfg.aim
 	b.Text = "aimbot: " .. (cfg.aim and "on" or "off")
 	paint(b, cfg.aim)
+	if cfg.aim and cfg.mode == 1 and not zone then
+		task.defer(say, "aimbot on. toca 'marcar disparo' y luego tu boton de ataque")
+	end
 end)
 mk("nivel " .. LEVELS[1].name, scroll, FULL, function(b)
 	cfg.level = cfg.level % 3 + 1
@@ -198,10 +227,12 @@ local chk = mkRow()
 paint(mk("equipo", chk, UDim2.new(0.5, -2, 1, 0), function(b)
 	cfg.team = not cfg.team
 	paint(b, cfg.team)
+	b.Text = "equipo " .. (cfg.team and "on" or "off")
 end), true)
 paint(mk("pared", chk, UDim2.new(0.5, -2, 1, 0), function(b)
 	cfg.wall = not cfg.wall
 	paint(b, cfg.wall)
+	b.Text = "pared " .. (cfg.wall and "on" or "off")
 end), true)
 
 mk("potato: off", scroll, FULL, function(b)
@@ -233,7 +264,7 @@ end)
 local function draggable(handle, target, onTap)
 	local drag, din, s0, p0, moved = false, nil, nil, nil, false
 	track(handle.InputBegan:Connect(function(i)
-		if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+		if isPress(i) then
 			drag, din, s0, p0, moved = true, i, i.Position, target.Position, false
 		end
 	end))
@@ -273,7 +304,7 @@ end
 local function module(name, f)
 	local ok, e = pcall(f)
 	if not ok then
-		status.Text = name .. ": " .. tostring(e):sub(1, 45)
+		say(name .. ": " .. tostring(e):sub(1, 70))
 		warn("[milk] " .. name, e)
 	end
 end
@@ -326,6 +357,7 @@ module("entrada", function()
 			zoneMark.Visible = true
 			uiCalib.Text = "disparo marcado"
 			paint(uiCalib, false)
+			say("zona de disparo guardada")
 			task.delay(2, function() zoneMark.Visible = false end)
 			return
 		end
@@ -630,5 +662,5 @@ getgenv().MilkCleanup = function()
 end
 
 if status.Text == "cargando..." then
-	status.Text = parented and "listo" or "listo (sin parent)"
+	say(parented and "listo. toca un boton" or "listo (sin parent)")
 end
