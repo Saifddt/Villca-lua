@@ -1,307 +1,93 @@
-local cloneref = cloneref or function(o) return o end
-local function svc(n) return cloneref(game:GetService(n)) end
-local Players, RunService, UIS = svc("Players"), svc("RunService"), svc("UserInputService")
-local CoreGui, Workspace, Lighting = svc("CoreGui"), svc("Workspace"), svc("Lighting")
+local function try(f, ...) return pcall(f, ...) end
+try(function() if getgenv().MilkCleanup then getgenv().MilkCleanup() end end)
 
+local function svc(n)
+	local s = game:GetService(n)
+	local ok, c = pcall(function() return cloneref(s) end)
+	return (ok and c) or s
+end
+local Players, RunService, UIS = svc("Players"), svc("RunService"), svc("UserInputService")
+local Workspace, Lighting = svc("Workspace"), svc("Lighting")
 local LP = Players.LocalPlayer
 local Camera = Workspace.CurrentCamera
 
-if getgenv().MilkCleanup then pcall(getgenv().MilkCleanup) end
-
-local cfg = {
-	aim = false, level = 1, mode = 1, -- mode: 1 disparo, 2 cualquier toque, 3 siempre
-	hit = false, size = 10, team = true, wall = true,
-	potato = false, nightAuto = false,
-}
+local cfg = {aim=false, level=1, mode=1, hit=false, size=10, team=true, wall=true, potato=false, auto=false}
 local MODES = {"disparo", "cualquier toque", "siempre"}
-
 local LEVELS = {
-	[1] = {name = "1 disimulado", fov = 90, dist = 120, smooth = 0.08, parts = {"Head", "UpperTorso", "HumanoidRootPart"}, offset = 0.7, swap = 0.35},
-	[2] = {name = "2 cabeza/pecho", fov = 180, dist = 250, smooth = 0.3, parts = {"Head", "UpperTorso"}, offset = 0.2, swap = 0.6},
-	[3] = {name = "3 todo rojo", fov = 600, dist = 500, smooth = 1, parts = {"Head"}, offset = 0, swap = 999},
+	{name="1 disimulado", fov=90, dist=120, smooth=0.08, parts={"Head","UpperTorso","HumanoidRootPart"}, offset=0.7, swap=0.35},
+	{name="2 cabeza/pecho", fov=180, dist=250, smooth=0.3, parts={"Head","UpperTorso"}, offset=0.2, swap=0.6},
+	{name="3 todo rojo", fov=600, dist=500, smooth=1, parts={"Head"}, offset=0, swap=999},
 }
 
-local conns = {}
+local conns, M = {}, {}
 local function track(c) table.insert(conns, c) return c end
 
-local fx = Instance.new("Folder")
-fx.Name = "MilkFX"
+local night, nightTarget, autoT = 0, 0, 0
+local toolHeld, zone, calibrating = false, nil, false
+local zoneCount, touchCount, mouseHeld = 0, 0, false
+local ZR = 70
 
+-- ===== gui primero =====
 local gui = Instance.new("ScreenGui")
 gui.Name = "MilkUI"
 gui.ResetOnSpawn = false
-gui.IgnoreGuiInset = true
-pcall(function() gui.Parent = (gethui and gethui()) or CoreGui end)
-if not gui.Parent then gui.Parent = LP:WaitForChild("PlayerGui") end
+gui.DisplayOrder = 999
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+pcall(function() gui.IgnoreGuiInset = true end)
+local parented = false
+for _, getP in ipairs({
+	function() return gethui() end,
+	function() return svc("CoreGui") end,
+	function() return LP:WaitForChild("PlayerGui", 5) end,
+}) do
+	local ok, p = pcall(getP)
+	if ok and p then
+		local ok2 = pcall(function() gui.Parent = p end)
+		if ok2 and gui.Parent then parented = true break end
+	end
+end
+
+local fx = Instance.new("Folder")
+fx.Name = "MilkFX"
 fx.Parent = gui
 
--- ========== utilidades ==========
-local function isEnemy(plr: Player): boolean
-	if plr == LP then return false end
-	if cfg.team and plr.Team and LP.Team and plr.Team == LP.Team then return false end
-	return true
-end
-
-local function getChar(plr)
-	local ch = plr.Character
-	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-	if ch and hum and hum.Health > 0 then return ch, hum end
-end
-
-local function visible(part: BasePart, ch: Model): boolean
-	if not cfg.wall then return true end
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = {LP.Character, Camera, fx}
-	local origin = Camera.CFrame.Position
-	local res = Workspace:Raycast(origin, part.Position - origin, params)
-	if not res then return true end
-	if res.Instance:IsDescendantOf(ch) then return true end
-	local m = res.Instance:FindFirstAncestorOfClass("Model")
-	return m ~= nil and Players:GetPlayerFromCharacter(m) ~= nil
-end
-
--- ========== noche gradual ==========
-local night, nightTarget, autoT = 0, 0, 0
-local lightOrig
-
-local function applyNight(n: number)
-	if not lightOrig then
-		lightOrig = {
-			Brightness = Lighting.Brightness, Ambient = Lighting.Ambient,
-			OutdoorAmbient = Lighting.OutdoorAmbient,
-			Exposure = Lighting.ExposureCompensation, Clock = Lighting.ClockTime,
-		}
-	end
-	local t = n / 5
-	local black = Color3.new(0, 0, 0)
-	Lighting.Brightness = lightOrig.Brightness * (1 - 0.9 * t)
-	Lighting.Ambient = lightOrig.Ambient:Lerp(black, t * 0.85)
-	Lighting.OutdoorAmbient = lightOrig.OutdoorAmbient:Lerp(black, t * 0.85)
-	Lighting.ExposureCompensation = lightOrig.Exposure - 2 * t
-	local delta = ((0 - lightOrig.Clock + 12) % 24) - 12
-	Lighting.ClockTime = (lightOrig.Clock + delta * t) % 24
-end
-
-local function restoreNight()
-	if not lightOrig then return end
-	pcall(function()
-		Lighting.Brightness = lightOrig.Brightness
-		Lighting.Ambient = lightOrig.Ambient
-		Lighting.OutdoorAmbient = lightOrig.OutdoorAmbient
-		Lighting.ExposureCompensation = lightOrig.Exposure
-		Lighting.ClockTime = lightOrig.Clock
-	end)
-	lightOrig = nil
-end
-
--- ========== hitbox ==========
-local originals, adorns, lights = {}, {}, {}
-
-local function releaseRoot(root)
-	local o = originals[root]
-	if o and root.Parent then
-		pcall(function()
-			root.Size = o.Size
-			root.Transparency = o.Transparency
-			root.CanCollide = o.CanCollide
-			root.CanTouch = o.CanTouch
-			root.CanQuery = o.CanQuery
-			root.Color = o.Color
-			root.Material = o.Material
-		end)
-	end
-	pcall(function() root:SetAttribute("MilkOrig", nil) end)
-	originals[root] = nil
-	if adorns[root] then pcall(function() adorns[root]:Destroy() end) adorns[root] = nil end
-	if lights[root] then pcall(function() lights[root]:Destroy() end) lights[root] = nil end
-end
-
-local function applyHitbox(plr: Player)
-	local ch = getChar(plr)
-	local root = ch and ch:FindFirstChild("HumanoidRootPart")
-	if not root then return end
-	if not originals[root] then
-		originals[root] = {
-			Size = root.Size, Transparency = root.Transparency, CanCollide = root.CanCollide,
-			CanTouch = root.CanTouch, CanQuery = root.CanQuery, Color = root.Color, Material = root.Material,
-		}
-		root:SetAttribute("MilkOrig", root.Size)
-	end
-	local s = Vector3.new(cfg.size, cfg.size, cfg.size)
-	root.Size = s
-	root.Transparency = 0.85
-	root.Color = Color3.fromRGB(255, 0, 0)
-	root.Material = Enum.Material.Neon
-	root.CanCollide = false
-	root.CanTouch = true
-	root.CanQuery = true
-
-	local ad = adorns[root]
-	if not ad or not ad.Parent then
-		ad = Instance.new("BoxHandleAdornment")
-		ad.Adornee = root
-		ad.AlwaysOnTop = true
-		ad.ZIndex = 10
-		ad.Color3 = Color3.fromRGB(255, 20, 20)
-		ad.Parent = fx
-		adorns[root] = ad
-	end
-	ad.Size = s
-	ad.Transparency = 0.6 - 0.45 * (night / 5)
-
-	local pl = lights[root]
-	if not pl or not pl.Parent then
-		pl = Instance.new("PointLight")
-		pl.Color = Color3.fromRGB(255, 40, 40)
-		pl.Shadows = false
-		pl.Parent = root
-		lights[root] = pl
-	end
-	pl.Range = cfg.size * 2 + 8
-	pl.Brightness = 0.4 + night * 0.9
-end
-
-local function restoreAll()
-	for root in pairs(originals) do releaseRoot(root) end
-	for _, plr in ipairs(Players:GetPlayers()) do
-		local ch = plr.Character
-		local root = ch and ch:FindFirstChild("HumanoidRootPart")
-		local saved = root and root:GetAttribute("MilkOrig")
-		if saved then pcall(function() root.Size = saved root.Transparency = 1 root:SetAttribute("MilkOrig", nil) end) end
-	end
-	fx:ClearAllChildren()
-	adorns, lights, originals = {}, {}, {}
-end
-
--- ========== graficos potato ==========
-local stash = setmetatable({}, {__mode = "k"})
-local potatoGen, origQuality = 0, nil
-
-local function setp(inst, prop, val)
-	pcall(function()
-		local s = stash[inst]
-		if not s then s = {} stash[inst] = s end
-		if s[prop] == nil then s[prop] = inst[prop] end
-		inst[prop] = val
-	end)
-end
-
-local function potatoProcess(d)
-	if d:IsA("BasePart") then
-		if d.Name == "HumanoidRootPart" or d:IsA("Terrain") then return end
-		setp(d, "Material", Enum.Material.SmoothPlastic)
-		setp(d, "Reflectance", 0)
-		setp(d, "CastShadow", false)
-	elseif d:IsA("Decal") or d:IsA("Texture") then
-		setp(d, "Transparency", 1)
-	elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
-		or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") then
-		setp(d, "Enabled", false)
-	end
-end
-
-local function potatoOn()
-	potatoGen += 1
-	local gen = potatoGen
-	pcall(function()
-		origQuality = origQuality or settings().Rendering.QualityLevel
-		settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
-	end)
-	setp(Lighting, "GlobalShadows", false)
-	for _, e in ipairs(Lighting:GetChildren()) do
-		if e:IsA("PostEffect") then setp(e, "Enabled", false)
-		elseif e:IsA("Atmosphere") then setp(e, "Density", 0) setp(e, "Haze", 0) end
-	end
-	local terrain = Workspace:FindFirstChildOfClass("Terrain")
-	if terrain then
-		setp(terrain, "Decoration", false)
-		setp(terrain, "WaterWaveSize", 0)
-		setp(terrain, "WaterWaveSpeed", 0)
-		setp(terrain, "WaterReflectance", 0)
-	end
-	task.spawn(function()
-		local n = 0
-		for _, d in ipairs(Workspace:GetDescendants()) do
-			if gen ~= potatoGen or not cfg.potato then return end
-			potatoProcess(d)
-			n += 1
-			if n % 300 == 0 then task.wait() end
-		end
-	end)
-end
-
-local function potatoOff()
-	potatoGen += 1
-	for inst, props in pairs(stash) do
-		for p, v in pairs(props) do pcall(function() inst[p] = v end) end
-	end
-	table.clear(stash)
-	pcall(function()
-		if origQuality then settings().Rendering.QualityLevel = origQuality end
-	end)
-	origQuality = nil
-end
-
-track(Workspace.DescendantAdded:Connect(function(d)
-	if cfg.potato then task.defer(potatoProcess, d) end
-end))
-
--- ========== disparo: herramienta + zona marcada ==========
-local toolHeld = false
-local hooked = setmetatable({}, {__mode = "k"})
-local zone, ZR = nil, 70
-local zoneCount, zoneTouch = 0, {}
-local calibrating = false
-local touchCount, touchSet, mouseHeld = 0, {}, false
-
-local function hookTool(tool)
-	if not tool:IsA("Tool") or hooked[tool] then return end
-	hooked[tool] = true
-	track(tool.Activated:Connect(function() toolHeld = true end))
-	track(tool.Deactivated:Connect(function() toolHeld = false end))
-	track(tool.Unequipped:Connect(function() toolHeld = false end))
-end
-
-local function hookChar(ch)
-	for _, c in ipairs(ch:GetChildren()) do hookTool(c) end
-	track(ch.ChildAdded:Connect(hookTool))
-end
-if LP.Character then hookChar(LP.Character) end
-track(LP.CharacterAdded:Connect(function(ch) toolHeld = false hookChar(ch) end))
-
-local function holding()
-	if cfg.mode == 3 then return true end
-	if cfg.mode == 2 then return touchCount > 0 or mouseHeld end
-	return toolHeld or zoneCount > 0 or mouseHeld
-end
-
--- ========== ui ==========
-local BG, BTN = Color3.fromRGB(18, 18, 22), Color3.fromRGB(45, 45, 52)
-local TXT, ON = Color3.fromRGB(235, 235, 235), Color3.fromRGB(60, 150, 90)
+local BG, BTN = Color3.fromRGB(18,18,22), Color3.fromRGB(45,45,52)
+local TXT, ON = Color3.fromRGB(235,235,235), Color3.fromRGB(60,150,90)
 
 local main = Instance.new("Frame")
-main.Size = UDim2.new(0, 150, 0, 0)
-main.AutomaticSize = Enum.AutomaticSize.Y
-main.Position = UDim2.new(0, 16, 0.25, 0)
+main.Size = UDim2.new(0, 150, 0, 236)
+main.Position = UDim2.new(0, 16, 0.2, 0)
 main.BackgroundColor3 = BG
 main.BackgroundTransparency = 0.4
 main.BorderSizePixel = 0
 main.Parent = gui
 Instance.new("UICorner", main).CornerRadius = UDim.new(0, 10)
-local st = Instance.new("UIStroke", main)
-st.Color = Color3.new(1, 1, 1)
-st.Transparency = 0.85
-local pad = Instance.new("UIPadding", main)
-pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 6), UDim.new(0, 6)
-pad.PaddingLeft, pad.PaddingRight = UDim.new(0, 6), UDim.new(0, 6)
-local mainList = Instance.new("UIListLayout", main)
-mainList.Padding = UDim.new(0, 4)
-mainList.SortOrder = Enum.SortOrder.LayoutOrder
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -40, 0, 22)
+title.Position = UDim2.new(0, 8, 0, 2)
+title.BackgroundTransparency = 1
+title.Text = "milk"
+title.TextColor3 = TXT
+title.Font = Enum.Font.GothamBold
+title.TextSize = 13
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = main
+
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(1, -12, 0, 14)
+status.Position = UDim2.new(0, 8, 0, 22)
+status.BackgroundTransparency = 1
+status.Text = "cargando..."
+status.TextColor3 = Color3.fromRGB(180,180,190)
+status.Font = Enum.Font.Gotham
+status.TextSize = 9
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.TextTruncate = Enum.TextTruncate.AtEnd
+status.Parent = main
 
 local bubble = Instance.new("TextButton")
 bubble.Size = UDim2.new(0, 42, 0, 42)
-bubble.Position = main.Position
 bubble.BackgroundColor3 = BG
 bubble.BackgroundTransparency = 0.3
 bubble.Text = "m"
@@ -312,14 +98,23 @@ bubble.AutoButtonColor = false
 bubble.Visible = false
 bubble.Parent = gui
 Instance.new("UICorner", bubble).CornerRadius = UDim.new(1, 0)
-local bst = Instance.new("UIStroke", bubble)
-bst.Color = Color3.new(1, 1, 1)
-bst.Transparency = 0.7
+
+local scroll = Instance.new("ScrollingFrame")
+scroll.Size = UDim2.new(1, -12, 1, -42)
+scroll.Position = UDim2.new(0, 6, 0, 38)
+scroll.BackgroundTransparency = 1
+scroll.BorderSizePixel = 0
+scroll.ScrollBarThickness = 3
+scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+scroll.Parent = main
+local sl = Instance.new("UIListLayout", scroll)
+sl.Padding = UDim.new(0, 4)
+sl.SortOrder = Enum.SortOrder.LayoutOrder
 
 local order = 0
-local function nextOrder() order += 1 return order end
-
-local function makeBtn(text, parent, size, cb)
+local function mk(text, parent, size, cb)
+	order += 1
 	local b = Instance.new("TextButton")
 	b.Size = size
 	b.BackgroundColor3 = BTN
@@ -328,296 +123,510 @@ local function makeBtn(text, parent, size, cb)
 	b.Font = Enum.Font.Gotham
 	b.TextSize = 11
 	b.Text = text
-	b.LayoutOrder = nextOrder()
+	b.LayoutOrder = order
 	b.Parent = parent
 	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
-	track(b.Activated:Connect(function() cb(b) end))
+	if cb then
+		track(b.Activated:Connect(function()
+			local ok, e = pcall(cb, b)
+			if not ok then status.Text = "err: " .. tostring(e):sub(1, 50) end
+		end))
+	end
 	return b
 end
-
 local function paint(b, on) b.BackgroundColor3 = on and ON or BTN end
-
-local titleRow = Instance.new("Frame")
-titleRow.Size = UDim2.new(1, 0, 0, 24)
-titleRow.BackgroundTransparency = 1
-titleRow.LayoutOrder = nextOrder()
-titleRow.Parent = main
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -30, 1, 0)
-title.BackgroundTransparency = 1
-title.Text = "milk"
-title.TextColor3 = TXT
-title.Font = Enum.Font.GothamBold
-title.TextSize = 13
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Parent = titleRow
-local minBtn = makeBtn("-", titleRow, UDim2.new(0, 26, 1, 0), function() end)
-minBtn.Position = UDim2.new(1, -26, 0, 0)
-
-local scroll = Instance.new("ScrollingFrame")
-scroll.Size = UDim2.new(1, 0, 0, 176)
-scroll.BackgroundTransparency = 1
-scroll.BorderSizePixel = 0
-scroll.ScrollBarThickness = 3
-scroll.CanvasSize = UDim2.new()
-scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-scroll.LayoutOrder = nextOrder()
-scroll.Parent = main
-local sl = Instance.new("UIListLayout", scroll)
-sl.Padding = UDim.new(0, 4)
-sl.SortOrder = Enum.SortOrder.LayoutOrder
-
-local FULL = UDim2.new(1, -4, 0, 26)
-
-local function makeRow()
+local FULL = UDim2.new(1, -6, 0, 26)
+local function mkRow()
+	order += 1
 	local r = Instance.new("Frame")
 	r.Size = FULL
 	r.BackgroundTransparency = 1
-	r.LayoutOrder = nextOrder()
+	r.LayoutOrder = order
 	r.Parent = scroll
 	local l = Instance.new("UIListLayout", r)
 	l.FillDirection = Enum.FillDirection.Horizontal
 	l.Padding = UDim.new(0, 4)
 	return r
 end
+local function call(n, ...) if M[n] then return M[n](...) end end
 
-local ui = {}
+local minBtn = mk("-", main, UDim2.new(0, 26, 0, 20), function()
+	bubble.Position = main.Position
+	main.Visible = false
+	bubble.Visible = true
+end)
+minBtn.Position = UDim2.new(1, -32, 0, 3)
 
-ui.aim = makeBtn("aimbot: off", scroll, FULL, function(b)
+local uiAim = mk("aimbot: off", scroll, FULL, function(b)
 	cfg.aim = not cfg.aim
 	b.Text = "aimbot: " .. (cfg.aim and "on" or "off")
 	paint(b, cfg.aim)
 end)
-
-ui.level = makeBtn("nivel " .. LEVELS[1].name, scroll, FULL, function(b)
+mk("nivel " .. LEVELS[1].name, scroll, FULL, function(b)
 	cfg.level = cfg.level % 3 + 1
 	b.Text = "nivel " .. LEVELS[cfg.level].name
 end)
-
-ui.mode = makeBtn("apuntar: disparo", scroll, FULL, function(b)
+mk("apuntar: disparo", scroll, FULL, function(b)
 	cfg.mode = cfg.mode % 3 + 1
 	b.Text = "apuntar: " .. MODES[cfg.mode]
 end)
-
-local zoneMark = Instance.new("Frame")
-zoneMark.Size = UDim2.new(0, ZR * 2, 0, ZR * 2)
-zoneMark.BackgroundTransparency = 1
-zoneMark.Visible = false
-zoneMark.Active = false
-zoneMark.Parent = gui
-Instance.new("UICorner", zoneMark).CornerRadius = UDim.new(1, 0)
-local zs = Instance.new("UIStroke", zoneMark)
-zs.Color = Color3.fromRGB(255, 80, 80)
-zs.Thickness = 2
-zs.Transparency = 0.3
-
-ui.calib = makeBtn("marcar disparo", scroll, FULL, function(b)
+local uiCalib = mk("marcar disparo", scroll, FULL, function(b)
 	calibrating = true
 	b.Text = "toca tu boton..."
 	paint(b, true)
 end)
-
-ui.hit = makeBtn("hitbox: off", scroll, FULL, function(b)
+mk("hitbox: off", scroll, FULL, function(b)
 	cfg.hit = not cfg.hit
 	b.Text = "hitbox: " .. (cfg.hit and "on" or "off")
 	paint(b, cfg.hit)
-	if not cfg.hit then restoreAll() end
+	if not cfg.hit then call("restoreHit") end
 end)
 
-local sizeRow = makeRow()
+local sizeRow = mkRow()
 local sizeLbl
-makeBtn("-", sizeRow, UDim2.new(0.25, -3, 1, 0), function()
+mk("-", sizeRow, UDim2.new(0.25, -3, 1, 0), function()
 	cfg.size = math.max(2, cfg.size - 2)
 	sizeLbl.Text = "tam " .. cfg.size
 end)
-sizeLbl = makeBtn("tam " .. cfg.size, sizeRow, UDim2.new(0.5, -3, 1, 0), function() end)
-makeBtn("+", sizeRow, UDim2.new(0.25, -3, 1, 0), function()
+sizeLbl = mk("tam " .. cfg.size, sizeRow, UDim2.new(0.5, -3, 1, 0))
+mk("+", sizeRow, UDim2.new(0.25, -3, 1, 0), function()
 	cfg.size = math.min(60, cfg.size + 2)
 	sizeLbl.Text = "tam " .. cfg.size
 end)
 
-local checkRow = makeRow()
-paint(makeBtn("equipo", checkRow, UDim2.new(0.5, -2, 1, 0), function(b)
+local chk = mkRow()
+paint(mk("equipo", chk, UDim2.new(0.5, -2, 1, 0), function(b)
 	cfg.team = not cfg.team
 	paint(b, cfg.team)
 end), true)
-paint(makeBtn("pared", checkRow, UDim2.new(0.5, -2, 1, 0), function(b)
+paint(mk("pared", chk, UDim2.new(0.5, -2, 1, 0), function(b)
 	cfg.wall = not cfg.wall
 	paint(b, cfg.wall)
 end), true)
 
-ui.potato = makeBtn("potato: off", scroll, FULL, function(b)
+mk("potato: off", scroll, FULL, function(b)
 	cfg.potato = not cfg.potato
 	b.Text = "potato: " .. (cfg.potato and "on" or "off")
 	paint(b, cfg.potato)
-	if cfg.potato then potatoOn() else potatoOff() end
+	if cfg.potato then call("potatoOn") else call("potatoOff") end
 end)
 
-local nightRow = makeRow()
+local nRow = mkRow()
 local nightLbl
-makeBtn("-", nightRow, UDim2.new(0.25, -3, 1, 0), function()
+mk("-", nRow, UDim2.new(0.25, -3, 1, 0), function()
 	nightTarget = math.max(0, nightTarget - 1)
 	nightLbl.Text = "noche " .. nightTarget
 end)
-nightLbl = makeBtn("noche 0", nightRow, UDim2.new(0.5, -3, 1, 0), function() end)
-makeBtn("+", nightRow, UDim2.new(0.25, -3, 1, 0), function()
+nightLbl = mk("noche 0", nRow, UDim2.new(0.5, -3, 1, 0))
+mk("+", nRow, UDim2.new(0.25, -3, 1, 0), function()
 	nightTarget = math.min(5, nightTarget + 1)
 	nightLbl.Text = "noche " .. nightTarget
 end)
-
-ui.auto = makeBtn("oscurecer auto: off", scroll, FULL, function(b)
-	cfg.nightAuto = not cfg.nightAuto
+mk("oscurecer auto: off", scroll, FULL, function(b)
+	cfg.auto = not cfg.auto
 	autoT = 0
-	b.Text = "oscurecer auto: " .. (cfg.nightAuto and "on" or "off")
-	paint(b, cfg.nightAuto)
+	b.Text = "oscurecer auto: " .. (cfg.auto and "on" or "off")
+	paint(b, cfg.auto)
 end)
 
 -- arrastrar
-local function makeDraggable(handle, target, onTap)
-	local dragging, dragInput, startIn, startPos, moved = false, nil, nil, nil, false
+local function draggable(handle, target, onTap)
+	local drag, din, s0, p0, moved = false, nil, nil, nil, false
 	track(handle.InputBegan:Connect(function(i)
 		if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragging, dragInput, startIn, startPos, moved = true, i, i.Position, target.Position, false
+			drag, din, s0, p0, moved = true, i, i.Position, target.Position, false
 		end
 	end))
 	track(UIS.InputChanged:Connect(function(i)
-		if not dragging then return end
-		if i == dragInput or i.UserInputType == Enum.UserInputType.MouseMovement then
-			local d = i.Position - startIn
+		if drag and (i == din or i.UserInputType == Enum.UserInputType.MouseMovement) then
+			local d = i.Position - s0
 			if d.Magnitude > 6 then moved = true end
 			if moved then
-				target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+				target.Position = UDim2.new(p0.X.Scale, p0.X.Offset + d.X, p0.Y.Scale, p0.Y.Offset + d.Y)
 			end
 		end
 	end))
 	track(UIS.InputEnded:Connect(function(i)
-		if dragging and i == dragInput then
-			dragging = false
+		if drag and i == din then
+			drag = false
 			if not moved and onTap then onTap() end
 		end
 	end))
 end
-
-local function minimize()
-	bubble.Position = main.Position
-	main.Visible = false
-	bubble.Visible = true
-end
-local function expand()
+draggable(title, main)
+draggable(bubble, bubble, function()
 	main.Position = bubble.Position
 	bubble.Visible = false
 	main.Visible = true
-end
-track(minBtn.Activated:Connect(minimize))
-makeDraggable(title, main)
-makeDraggable(bubble, bubble, expand)
+end)
 
--- ========== entrada ==========
 local function inGui(pos)
 	for _, o in ipairs({main, bubble}) do
 		if o.Visible then
 			local p, s = o.AbsolutePosition, o.AbsoluteSize
-			if pos.X >= p.X and pos.X <= p.X + s.X and pos.Y >= p.Y and pos.Y <= p.Y + s.Y then
-				return true
-			end
+			if pos.X >= p.X and pos.X <= p.X + s.X and pos.Y >= p.Y and pos.Y <= p.Y + s.Y then return true end
 		end
 	end
 	return false
 end
 
-track(UIS.TouchStarted:Connect(function(t)
-	local pos = Vector2.new(t.Position.X, t.Position.Y)
-	if inGui(pos) then return end
-	if calibrating then
-		calibrating = false
-		zone = pos
-		zoneMark.Position = UDim2.new(0, pos.X - ZR, 0, pos.Y - ZR)
-		zoneMark.Visible = true
-		ui.calib.Text = "disparo marcado"
-		paint(ui.calib, false)
-		task.delay(2, function() zoneMark.Visible = false end)
-		return
+local function module(name, f)
+	local ok, e = pcall(f)
+	if not ok then
+		status.Text = name .. ": " .. tostring(e):sub(1, 45)
+		warn("[milk] " .. name, e)
 	end
-	if not touchSet[t] then touchSet[t] = true touchCount += 1 end
-	if zone and (pos - zone).Magnitude <= ZR and not zoneTouch[t] then
-		zoneTouch[t] = true
-		zoneCount += 1
-	end
-end))
-track(UIS.TouchEnded:Connect(function(t)
-	if touchSet[t] then touchSet[t] = nil touchCount = math.max(0, touchCount - 1) end
-	if zoneTouch[t] then zoneTouch[t] = nil zoneCount = math.max(0, zoneCount - 1) end
-end))
-track(UIS.InputBegan:Connect(function(i)
-	if i.UserInputType == Enum.UserInputType.MouseButton1 and not inGui(i.Position) then mouseHeld = true end
-end))
-track(UIS.InputEnded:Connect(function(i)
-	if i.UserInputType == Enum.UserInputType.MouseButton1 then mouseHeld = false end
-end))
-
--- ========== aimbot ==========
-local cur, curPart, partT, offT, off = nil, nil, 0, 0, Vector3.zero
-local flip = false
-
-local function evaluate(ch: Model, lvl, mul: number)
-	local root = ch:FindFirstChild("HumanoidRootPart")
-	local hum = ch:FindFirstChildOfClass("Humanoid")
-	if not root or not hum or hum.Health <= 0 then return nil end
-	if (root.Position - Camera.CFrame.Position).Magnitude > lvl.dist then return nil end
-	local p, on = Camera:WorldToViewportPoint(root.Position)
-	if not on then return nil end
-	local d = (Vector2.new(p.X, p.Y) - Camera.ViewportSize / 2).Magnitude
-	if d > lvl.fov * mul then return nil end
-	if not visible(root, ch) then return nil end
-	return d
 end
 
-local function pickPart(ch: Model, lvl)
-	local name
-	if #lvl.parts == 1 then
-		name = lvl.parts[1]
-	elseif lvl == LEVELS[1] then
-		name = lvl.parts[math.random(#lvl.parts)]
-	else
-		flip = not flip
-		name = flip and lvl.parts[1] or lvl.parts[2]
-	end
-	return ch:FindFirstChild(name)
-		or (name == "UpperTorso" and ch:FindFirstChild("Torso"))
-		or ch:FindFirstChild("HumanoidRootPart")
+local function isEnemy(plr)
+	if plr == LP then return false end
+	if cfg.team and plr.Team and LP.Team and plr.Team == LP.Team then return false end
+	return true
+end
+local function getChar(plr)
+	local ch = plr.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if ch and hum and hum.Health > 0 then return ch, hum end
 end
 
-track(RunService.RenderStepped:Connect(function(dt)
-	if not cfg.aim or not holding() then cur = nil return end
-	Camera = Workspace.CurrentCamera
-	if not Camera then return end
-	local lvl = LEVELS[cfg.level]
+-- ===== entrada / disparo =====
+module("entrada", function()
+	local touchSet, zoneTouch, hooked = {}, {}, setmetatable({}, {__mode = "k"})
+	local zoneMark = Instance.new("Frame")
+	zoneMark.Size = UDim2.new(0, ZR * 2, 0, ZR * 2)
+	zoneMark.BackgroundTransparency = 1
+	zoneMark.Visible = false
+	zoneMark.Parent = gui
+	Instance.new("UICorner", zoneMark).CornerRadius = UDim.new(1, 0)
+	local zs = Instance.new("UIStroke", zoneMark)
+	zs.Color = Color3.fromRGB(255, 80, 80)
+	zs.Thickness = 2
 
-	if cur and not evaluate(cur, lvl, 1.6) then cur = nil end
-	if not cur then
-		local best, bd = nil, math.huge
+	local function hookTool(t)
+		if not t:IsA("Tool") or hooked[t] then return end
+		hooked[t] = true
+		track(t.Activated:Connect(function() toolHeld = true end))
+		track(t.Deactivated:Connect(function() toolHeld = false end))
+		track(t.Unequipped:Connect(function() toolHeld = false end))
+	end
+	local function hookChar(ch)
+		for _, c in ipairs(ch:GetChildren()) do hookTool(c) end
+		track(ch.ChildAdded:Connect(hookTool))
+	end
+	if LP.Character then hookChar(LP.Character) end
+	track(LP.CharacterAdded:Connect(function(ch) toolHeld = false hookChar(ch) end))
+
+	track(UIS.TouchStarted:Connect(function(t)
+		local pos = Vector2.new(t.Position.X, t.Position.Y)
+		if inGui(pos) then return end
+		if calibrating then
+			calibrating = false
+			zone = pos
+			zoneMark.Position = UDim2.new(0, pos.X - ZR, 0, pos.Y - ZR)
+			zoneMark.Visible = true
+			uiCalib.Text = "disparo marcado"
+			paint(uiCalib, false)
+			task.delay(2, function() zoneMark.Visible = false end)
+			return
+		end
+		if not touchSet[t] then touchSet[t] = true touchCount += 1 end
+		if zone and (pos - zone).Magnitude <= ZR and not zoneTouch[t] then
+			zoneTouch[t] = true
+			zoneCount += 1
+		end
+	end))
+	track(UIS.TouchEnded:Connect(function(t)
+		if touchSet[t] then touchSet[t] = nil touchCount = math.max(0, touchCount - 1) end
+		if zoneTouch[t] then zoneTouch[t] = nil zoneCount = math.max(0, zoneCount - 1) end
+	end))
+	track(UIS.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 and not inGui(i.Position) then mouseHeld = true end
+	end))
+	track(UIS.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 then mouseHeld = false end
+	end))
+end)
+
+local function holding()
+	if cfg.mode == 3 then return true end
+	if cfg.mode == 2 then return touchCount > 0 or mouseHeld end
+	return toolHeld or zoneCount > 0 or mouseHeld
+end
+
+-- ===== aimbot =====
+module("aimbot", function()
+	local cur, curPart, partT, offT, off, flip = nil, nil, 0, 0, Vector3.zero, false
+
+	local function visible(part, ch)
+		if not cfg.wall then return true end
+		local rp = RaycastParams.new()
+		rp.FilterType = Enum.RaycastFilterType.Exclude
+		rp.FilterDescendantsInstances = {LP.Character, Camera, fx}
+		local o = Camera.CFrame.Position
+		local r = Workspace:Raycast(o, part.Position - o, rp)
+		if not r or r.Instance:IsDescendantOf(ch) then return true end
+		local m = r.Instance:FindFirstAncestorOfClass("Model")
+		return m ~= nil and Players:GetPlayerFromCharacter(m) ~= nil
+	end
+
+	local function evaluate(ch, lvl, mul)
+		local root = ch:FindFirstChild("HumanoidRootPart")
+		local hum = ch:FindFirstChildOfClass("Humanoid")
+		if not root or not hum or hum.Health <= 0 then return nil end
+		if (root.Position - Camera.CFrame.Position).Magnitude > lvl.dist then return nil end
+		local p, on = Camera:WorldToViewportPoint(root.Position)
+		if not on then return nil end
+		local d = (Vector2.new(p.X, p.Y) - Camera.ViewportSize / 2).Magnitude
+		if d > lvl.fov * mul then return nil end
+		if not visible(root, ch) then return nil end
+		return d
+	end
+
+	local function pick(ch, lvl)
+		local n
+		if #lvl.parts == 1 then n = lvl.parts[1]
+		elseif cfg.level == 1 then n = lvl.parts[math.random(#lvl.parts)]
+		else flip = not flip n = flip and lvl.parts[1] or lvl.parts[2] end
+		return ch:FindFirstChild(n) or (n == "UpperTorso" and ch:FindFirstChild("Torso")) or ch:FindFirstChild("HumanoidRootPart")
+	end
+
+	track(RunService.RenderStepped:Connect(function(dt)
+		if not cfg.aim or not holding() then cur = nil return end
+		Camera = Workspace.CurrentCamera
+		if not Camera then return end
+		local lvl = LEVELS[cfg.level]
+		if cur and not evaluate(cur, lvl, 1.6) then cur = nil end
+		if not cur then
+			local best, bd = nil, math.huge
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if isEnemy(plr) and plr.Character then
+					local d = evaluate(plr.Character, lvl, 1)
+					if d and d < bd then best, bd = plr.Character, d end
+				end
+			end
+			cur, curPart = best, nil
+		end
+		if not cur then return end
+		local now = tick()
+		if not curPart or not curPart.Parent or now - partT > lvl.swap then
+			curPart = pick(cur, lvl)
+			partT = now
+		end
+		if now - offT > 0.25 then
+			local o = lvl.offset
+			off = Vector3.new((math.random() - 0.5) * o, (math.random() - 0.5) * o, (math.random() - 0.5) * o)
+			offT = now
+		end
+		if not curPart then return end
+		local goal = CFrame.new(Camera.CFrame.Position, curPart.Position + off)
+		local a = lvl.smooth >= 1 and 1 or 1 - (1 - lvl.smooth) ^ (dt * 60)
+		Camera.CFrame = Camera.CFrame:Lerp(goal, a)
+	end))
+end)
+
+-- ===== hitbox =====
+module("hitbox", function()
+	local orig, adorns, lights = {}, {}, {}
+
+	local function release(root)
+		local o = orig[root]
+		if o and root.Parent then
+			pcall(function()
+				root.Size, root.Transparency, root.CanCollide = o.Size, o.Transparency, o.CanCollide
+				root.CanTouch, root.CanQuery, root.Color, root.Material = o.CanTouch, o.CanQuery, o.Color, o.Material
+			end)
+		end
+		orig[root] = nil
+		if adorns[root] then pcall(function() adorns[root]:Destroy() end) adorns[root] = nil end
+		if lights[root] then pcall(function() lights[root]:Destroy() end) lights[root] = nil end
+	end
+
+	local function apply(plr)
+		local ch = getChar(plr)
+		local root = ch and ch:FindFirstChild("HumanoidRootPart")
+		if not root then return end
+		if not orig[root] then
+			orig[root] = {Size=root.Size, Transparency=root.Transparency, CanCollide=root.CanCollide,
+				CanTouch=root.CanTouch, CanQuery=root.CanQuery, Color=root.Color, Material=root.Material}
+		end
+		local s = Vector3.new(cfg.size, cfg.size, cfg.size)
+		root.Size = s
+		root.Transparency = 0.85
+		root.Color = Color3.fromRGB(255, 0, 0)
+		root.Material = Enum.Material.Neon
+		root.CanCollide = false
+		root.CanTouch = true
+		root.CanQuery = true
+
+		local ad = adorns[root]
+		if not ad or not ad.Parent then
+			ad = Instance.new("BoxHandleAdornment")
+			ad.Adornee = root
+			ad.AlwaysOnTop = true
+			ad.ZIndex = 10
+			ad.Color3 = Color3.fromRGB(255, 20, 20)
+			ad.Parent = fx
+			adorns[root] = ad
+		end
+		ad.Size = s
+		ad.Transparency = 0.6 - 0.45 * (night / 5)
+
+		local pl = lights[root]
+		if not pl or not pl.Parent then
+			pl = Instance.new("PointLight")
+			pl.Color = Color3.fromRGB(255, 40, 40)
+			pl.Shadows = false
+			pl.Parent = root
+			lights[root] = pl
+		end
+		pl.Range = cfg.size * 2 + 8
+		pl.Brightness = 0.4 + night * 0.9
+	end
+
+	M.restoreHit = function()
+		for root in pairs(orig) do release(root) end
+		fx:ClearAllChildren()
+		orig, adorns, lights = {}, {}, {}
+	end
+
+	track(RunService.Heartbeat:Connect(function()
+		for root in pairs(orig) do if not root.Parent then release(root) end end
+		if not cfg.hit then return end
 		for _, plr in ipairs(Players:GetPlayers()) do
-			if isEnemy(plr) and plr.Character then
-				local d = evaluate(plr.Character, lvl, 1)
-				if d and d < bd then best, bd = plr.Character, d end
+			if plr ~= LP then
+				if isEnemy(plr) then
+					pcall(apply, plr)
+				else
+					local ch = plr.Character
+					local root = ch and ch:FindFirstChild("HumanoidRootPart")
+					if root and orig[root] then release(root) end
+				end
 			end
 		end
-		cur, curPart = best, nil
-	end
-	if not cur then return end
+	end))
+end)
 
-	local now = tick()
-	if not curPart or not curPart.Parent or now - partT > lvl.swap then
-		curPart = pickPart(cur, lvl)
-		partT = now
+-- ===== noche gradual =====
+module("noche", function()
+	local L
+	local function restore()
+		if not L then return end
+		pcall(function()
+			Lighting.Brightness, Lighting.Ambient = L.b, L.a
+			Lighting.OutdoorAmbient, Lighting.ExposureCompensation, Lighting.ClockTime = L.o, L.e, L.c
+		end)
+		L = nil
 	end
-	if now - offT > 0.25 then
-		local o = lvl.offset
-		off = Vector3.new((math.random() - 0.5) * o, (math.random() - 0.5) * o, (math.random() - 0.5) * o)
-		offT = now
-	end
-	if not curPart then return end
+	M.restoreNight = restore
 
-	local goal = CFrame.new(Camera.CFrame.Position, curPart.Position + off)
-	local alpha = lvl.smooth >= 1 and 1 or 1 - (1 - lvl.smooth) ^ (dt * 60)
-	Camera.CFrame = Camera.CFrame:Lerp(goal, alph
+	track(RunService.Heartbeat:Connect(function(dt)
+		if cfg.auto then
+			autoT += dt
+			if autoT >= 15 then
+				autoT = 0
+				nightTarget = math.min(5, nightTarget + 1)
+				nightLbl.Text = "noche " .. nightTarget
+			end
+		end
+		night += (nightTarget - night) * math.min(1, dt * 1.5)
+		if math.abs(nightTarget - night) < 0.01 then night = nightTarget end
+		if night <= 0 then restore() return end
+		if not L then
+			L = {b=Lighting.Brightness, a=Lighting.Ambient, o=Lighting.OutdoorAmbient,
+				e=Lighting.ExposureCompensation, c=Lighting.ClockTime}
+		end
+		local t, black = night / 5, Color3.new(0, 0, 0)
+		Lighting.Brightness = L.b * (1 - 0.9 * t)
+		Lighting.Ambient = L.a:Lerp(black, t * 0.85)
+		Lighting.OutdoorAmbient = L.o:Lerp(black, t * 0.85)
+		Lighting.ExposureCompensation = L.e - 2 * t
+		local delta = ((0 - L.c + 12) % 24) - 12
+		Lighting.ClockTime = (L.c + delta * t) % 24
+	end))
+end)
+
+-- ===== potato =====
+module("potato", function()
+	local stash = setmetatable({}, {__mode = "k"})
+	local gen, q0 = 0, nil
+
+	local function setp(i, p, v)
+		pcall(function()
+			local s = stash[i]
+			if not s then s = {} stash[i] = s end
+			if s[p] == nil then s[p] = i[p] end
+			i[p] = v
+		end)
+	end
+	local function proc(d)
+		if d:IsA("BasePart") then
+			if d.Name == "HumanoidRootPart" or d:IsA("Terrain") then return end
+			setp(d, "Material", Enum.Material.SmoothPlastic)
+			setp(d, "Reflectance", 0)
+			setp(d, "CastShadow", false)
+		elseif d:IsA("Decal") or d:IsA("Texture") then
+			setp(d, "Transparency", 1)
+		elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") or d:IsA("Fire")
+			or d:IsA("Smoke") or d:IsA("Sparkles") then
+			setp(d, "Enabled", false)
+		end
+	end
+
+	M.potatoOn = function()
+		gen += 1
+		local g = gen
+		pcall(function()
+			q0 = q0 or settings().Rendering.QualityLevel
+			settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+		end)
+		setp(Lighting, "GlobalShadows", false)
+		for _, e in ipairs(Lighting:GetChildren()) do
+			if e:IsA("PostEffect") then setp(e, "Enabled", false)
+			elseif e:IsA("Atmosphere") then setp(e, "Density", 0) setp(e, "Haze", 0) end
+		end
+		local tr = Workspace:FindFirstChildOfClass("Terrain")
+		if tr then
+			setp(tr, "Decoration", false)
+			setp(tr, "WaterWaveSize", 0)
+			setp(tr, "WaterWaveSpeed", 0)
+			setp(tr, "WaterReflectance", 0)
+		end
+		task.spawn(function()
+			local n = 0
+			for _, d in ipairs(Workspace:GetDescendants()) do
+				if g ~= gen or not cfg.potato then return end
+				proc(d)
+				n += 1
+				if n % 300 == 0 then task.wait() end
+			end
+		end)
+	end
+
+	M.potatoOff = function()
+		gen += 1
+		for i, props in pairs(stash) do
+			for p, v in pairs(props) do pcall(function() i[p] = v end) end
+		end
+		table.clear(stash)
+		pcall(function() if q0 then settings().Rendering.QualityLevel = q0 end end)
+		q0 = nil
+	end
+
+	track(Workspace.DescendantAdded:Connect(function(d)
+		if cfg.potato then task.defer(proc, d) end
+	end))
+end)
+
+-- ===== limpieza =====
+getgenv().MilkCleanup = function()
+	cfg.aim, cfg.hit, cfg.potato, cfg.auto = false, false, false, false
+	call("restoreHit")
+	call("potatoOff")
+	nightTarget, night = 0, 0
+	call("restoreNight")
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	conns = {}
+	pcall(function() gui:Destroy() end)
+end
+
+if status.Text == "c
