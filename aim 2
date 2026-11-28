@@ -1,5 +1,6 @@
 local function try(f, ...) return pcall(f, ...) end
 try(function() if getgenv().MilkCleanup then getgenv().MilkCleanup() end end)
+try(function() game:GetService("RunService"):UnbindFromRenderStep("MilkAim") end)
 
 local function svc(n)
 	local s = game:GetService(n)
@@ -7,10 +8,12 @@ local function svc(n)
 	return (ok and c) or s
 end
 local Players, RunService, UIS = svc("Players"), svc("RunService"), svc("UserInputService")
-local Workspace, Lighting = svc("Workspace"), svc("Lighting")
+local Workspace, Lighting, GuiService = svc("Workspace"), svc("Lighting"), svc("GuiService")
+local G = getgenv()
 local LP = Players.LocalPlayer
 local Camera = Workspace.CurrentCamera
 
+-- todo arranca APAGADO
 local cfg = {aim=false, level=1, mode=1, hit=false, size=10, team=true, wall=true, potato=false, auto=false}
 local MODES = {"disparo", "cualquier toque", "siempre"}
 local LEVELS = {
@@ -23,9 +26,14 @@ local conns, M = {}, {}
 local function track(c) table.insert(conns, c) return c end
 
 local night, nightTarget, autoT = 0, 0, 0
-local toolHeld, zone, calibrating = false, nil, false
+local toolHeld, toolT, zone, calibrating = false, 0, nil, false
 local zoneCount, touchCount, mouseHeld = 0, 0, false
-local ZR = 70
+local ZR = 90
+
+local function inset()
+	local ok, v = pcall(function() return GuiService:GetGuiInset() end)
+	return (ok and v) or Vector2.new(0, 0)
+end
 
 -- ===== gui primero =====
 local gui = Instance.new("ScreenGui")
@@ -51,6 +59,23 @@ local fx = Instance.new("Folder")
 fx.Name = "MilkFX"
 fx.Parent = gui
 
+-- carpeta de efectos 3D (adornos/highlights) dentro del workspace para que SI se rendericen
+pcall(function()
+	local cam = Workspace.CurrentCamera
+	if cam then
+		local old = cam:FindFirstChild("MilkFX3D")
+		if old then old:Destroy() end
+	end
+end)
+local fx3d = Instance.new("Folder")
+fx3d.Name = "MilkFX3D"
+local function folder3d()
+	if not fx3d.Parent then
+		fx3d.Parent = Workspace.CurrentCamera or Workspace
+	end
+	return fx3d
+end
+
 local BG, BTN = Color3.fromRGB(18,18,22), Color3.fromRGB(45,45,52)
 local TXT, ON = Color3.fromRGB(235,235,235), Color3.fromRGB(60,150,90)
 
@@ -68,7 +93,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -40, 0, 22)
 title.Position = UDim2.new(0, 8, 0, 2)
 title.BackgroundTransparency = 1
-title.Text = "milk  (arrastra aqui)"
+title.Text = "milk v3 (arrastra)"
 title.TextColor3 = TXT
 title.Font = Enum.Font.GothamBold
 title.TextSize = 11
@@ -120,7 +145,6 @@ local function isPress(i)
 	return i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1
 end
 
--- boton con doble deteccion: Activated + toque manual (sin disparar al hacer scroll)
 local order = 0
 local function mk(text, parent, size, cb)
 	order += 1
@@ -183,7 +207,9 @@ local minBtn = mk("-", main, UDim2.new(0, 26, 0, 20), function()
 end)
 minBtn.Position = UDim2.new(1, -32, 0, 3)
 
-local uiAim = mk("aimbot: off", scroll, FULL, function(b)
+local uiAim, uiHit, uiPot, uiAuto, uiCalib
+
+uiAim = mk("aimbot: off", scroll, FULL, function(b)
 	cfg.aim = not cfg.aim
 	b.Text = "aimbot: " .. (cfg.aim and "on" or "off")
 	paint(b, cfg.aim)
@@ -199,12 +225,12 @@ mk("apuntar: disparo", scroll, FULL, function(b)
 	cfg.mode = cfg.mode % 3 + 1
 	b.Text = "apuntar: " .. MODES[cfg.mode]
 end)
-local uiCalib = mk("marcar disparo", scroll, FULL, function(b)
+uiCalib = mk("marcar disparo", scroll, FULL, function(b)
 	calibrating = true
 	b.Text = "toca tu boton..."
 	paint(b, true)
 end)
-mk("hitbox: off", scroll, FULL, function(b)
+uiHit = mk("hitbox: off", scroll, FULL, function(b)
 	cfg.hit = not cfg.hit
 	b.Text = "hitbox: " .. (cfg.hit and "on" or "off")
 	paint(b, cfg.hit)
@@ -224,18 +250,18 @@ mk("+", sizeRow, UDim2.new(0.25, -3, 1, 0), function()
 end)
 
 local chk = mkRow()
-paint(mk("equipo", chk, UDim2.new(0.5, -2, 1, 0), function(b)
+paint(mk("equipo: on", chk, UDim2.new(0.5, -2, 1, 0), function(b)
 	cfg.team = not cfg.team
 	paint(b, cfg.team)
-	b.Text = "equipo " .. (cfg.team and "on" or "off")
+	b.Text = "equipo: " .. (cfg.team and "on" or "off")
 end), true)
-paint(mk("pared", chk, UDim2.new(0.5, -2, 1, 0), function(b)
+paint(mk("pared: on", chk, UDim2.new(0.5, -2, 1, 0), function(b)
 	cfg.wall = not cfg.wall
 	paint(b, cfg.wall)
-	b.Text = "pared " .. (cfg.wall and "on" or "off")
+	b.Text = "pared: " .. (cfg.wall and "on" or "off")
 end), true)
 
-mk("potato: off", scroll, FULL, function(b)
+uiPot = mk("potato: off", scroll, FULL, function(b)
 	cfg.potato = not cfg.potato
 	b.Text = "potato: " .. (cfg.potato and "on" or "off")
 	paint(b, cfg.potato)
@@ -253,11 +279,22 @@ mk("+", nRow, UDim2.new(0.25, -3, 1, 0), function()
 	nightTarget = math.min(5, nightTarget + 1)
 	nightLbl.Text = "noche " .. nightTarget
 end)
-mk("oscurecer auto: off", scroll, FULL, function(b)
+uiAuto = mk("oscurecer auto: off", scroll, FULL, function(b)
 	cfg.auto = not cfg.auto
 	autoT = 0
 	b.Text = "oscurecer auto: " .. (cfg.auto and "on" or "off")
 	paint(b, cfg.auto)
+end)
+
+mk("apagar todo", scroll, FULL, function(b)
+	cfg.aim, cfg.hit, cfg.potato, cfg.auto = false, false, false, false
+	nightTarget = 0
+	nightLbl.Text = "noche 0"
+	uiAim.Text, uiHit.Text, uiPot.Text, uiAuto.Text = "aimbot: off", "hitbox: off", "potato: off", "oscurecer auto: off"
+	for _, x in ipairs({uiAim, uiHit, uiPot, uiAuto}) do paint(x, false) end
+	call("restoreHit")
+	call("potatoOff")
+	b.Text = "todo apagado"
 end)
 
 -- arrastrar
@@ -291,6 +328,7 @@ draggable(bubble, bubble, function()
 	main.Visible = true
 end)
 
+-- pos en coordenadas de pantalla (ya con inset)
 local function inGui(pos)
 	for _, o in ipairs({main, bubble}) do
 		if o.Visible then
@@ -336,7 +374,7 @@ module("entrada", function()
 	local function hookTool(t)
 		if not t:IsA("Tool") or hooked[t] then return end
 		hooked[t] = true
-		track(t.Activated:Connect(function() toolHeld = true end))
+		track(t.Activated:Connect(function() toolHeld = true toolT = tick() end))
 		track(t.Deactivated:Connect(function() toolHeld = false end))
 		track(t.Unequipped:Connect(function() toolHeld = false end))
 	end
@@ -348,7 +386,7 @@ module("entrada", function()
 	track(LP.CharacterAdded:Connect(function(ch) toolHeld = false hookChar(ch) end))
 
 	track(UIS.TouchStarted:Connect(function(t)
-		local pos = Vector2.new(t.Position.X, t.Position.Y)
+		local pos = Vector2.new(t.Position.X, t.Position.Y) + inset()
 		if inGui(pos) then return end
 		if calibrating then
 			calibrating = false
@@ -372,7 +410,10 @@ module("entrada", function()
 		if zoneTouch[t] then zoneTouch[t] = nil zoneCount = math.max(0, zoneCount - 1) end
 	end))
 	track(UIS.InputBegan:Connect(function(i)
-		if i.UserInputType == Enum.UserInputType.MouseButton1 and not inGui(i.Position) then mouseHeld = true end
+		if i.UserInputType == Enum.UserInputType.MouseButton1 then
+			local p = Vector2.new(i.Position.X, i.Position.Y) + inset()
+			if not inGui(p) then mouseHeld = true end
+		end
 	end))
 	track(UIS.InputEnded:Connect(function(i)
 		if i.UserInputType == Enum.UserInputType.MouseButton1 then mouseHeld = false end
@@ -382,18 +423,26 @@ end)
 local function holding()
 	if cfg.mode == 3 then return true end
 	if cfg.mode == 2 then return touchCount > 0 or mouseHeld end
+	-- el estado de herramienta caduca si no hay dedo apoyado (evita que quede pegado)
+	if toolHeld and touchCount == 0 and not mouseHeld and tick() - toolT > 0.3 then
+		toolHeld = false
+	end
 	return toolHeld or zoneCount > 0 or mouseHeld
 end
 
--- ===== aimbot =====
+-- ===== aimbot (prioridad de camara: gana al script de camara del juego) =====
 module("aimbot", function()
 	local cur, curPart, partT, offT, off, flip = nil, nil, 0, 0, Vector3.zero, false
+	local lastSay = 0
+	local function info(t)
+		if tick() - lastSay > 0.5 then lastSay = tick() say(t) end
+	end
 
 	local function visible(part, ch)
 		if not cfg.wall then return true end
 		local rp = RaycastParams.new()
 		rp.FilterType = Enum.RaycastFilterType.Exclude
-		rp.FilterDescendantsInstances = {LP.Character, Camera, fx}
+		rp.FilterDescendantsInstances = {LP.Character, Camera, fx, fx3d}
 		local o = Camera.CFrame.Position
 		local r = Workspace:Raycast(o, part.Position - o, rp)
 		if not r or r.Instance:IsDescendantOf(ch) then return true end
@@ -422,8 +471,9 @@ module("aimbot", function()
 		return ch:FindFirstChild(n) or (n == "UpperTorso" and ch:FindFirstChild("Torso")) or ch:FindFirstChild("HumanoidRootPart")
 	end
 
-	track(RunService.RenderStepped:Connect(function(dt)
-		if not cfg.aim or not holding() then cur = nil return end
+	local function step(dt)
+		if not cfg.aim then cur = nil return end
+		if not holding() then cur = nil return end
 		Camera = Workspace.CurrentCamera
 		if not Camera then return end
 		local lvl = LEVELS[cfg.level]
@@ -438,7 +488,7 @@ module("aimbot", function()
 			end
 			cur, curPart = best, nil
 		end
-		if not cur then return end
+		if not cur then info("disparo ok. sin objetivo en rango") return end
 		local now = tick()
 		if not curPart or not curPart.Parent or now - partT > lvl.swap then
 			curPart = pick(cur, lvl)
@@ -450,15 +500,49 @@ module("aimbot", function()
 			offT = now
 		end
 		if not curPart then return end
+		info("apuntando: " .. cur.Name)
 		local goal = CFrame.new(Camera.CFrame.Position, curPart.Position + off)
 		local a = lvl.smooth >= 1 and 1 or 1 - (1 - lvl.smooth) ^ (dt * 60)
 		Camera.CFrame = Camera.CFrame:Lerp(goal, a)
-	end))
+	end
+
+	RunService:BindToRenderStep("MilkAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
+		local ok, e = pcall(step, dt)
+		if not ok then info("aim err: " .. tostring(e):sub(1, 50)) end
+	end)
+	track({Disconnect = function() pcall(function() RunService:UnbindFromRenderStep("MilkAim") end) end})
 end)
 
--- ===== hitbox =====
+-- ===== hitbox: caja + highlight + marcador (se ve lejos y por paredes, brilla de noche) =====
 module("hitbox", function()
-	local orig, adorns, lights = {}, {}, {}
+	local orig, fxs = {}, {}
+
+	local function wipeRoot(root)
+		pcall(function()
+			for _, n in ipairs({"MilkBB", "MilkPL"}) do
+				local c = root:FindFirstChild(n)
+				if c then c:Destroy() end
+			end
+		end)
+	end
+
+	local function restoreFromAttrs(root)
+		pcall(function()
+			local s = root:GetAttribute("MilkSize")
+			if s then
+				root.Size = s
+				root.Transparency = root:GetAttribute("MilkTr") or 1
+				root.Color = root:GetAttribute("MilkCol") or root.Color
+				local mn = root:GetAttribute("MilkMat")
+				if mn and Enum.Material[mn] then root.Material = Enum.Material[mn] end
+			end
+			root:SetAttribute("MilkSize", nil)
+			root:SetAttribute("MilkTr", nil)
+			root:SetAttribute("MilkCol", nil)
+			root:SetAttribute("MilkMat", nil)
+		end)
+		wipeRoot(root)
+	end
 
 	local function release(root)
 		local o = orig[root]
@@ -468,10 +552,22 @@ module("hitbox", function()
 				root.CanTouch, root.CanQuery, root.Color, root.Material = o.CanTouch, o.CanQuery, o.Color, o.Material
 			end)
 		end
+		pcall(function()
+			root:SetAttribute("MilkSize", nil)
+			root:SetAttribute("MilkTr", nil)
+			root:SetAttribute("MilkCol", nil)
+			root:SetAttribute("MilkMat", nil)
+		end)
 		orig[root] = nil
-		if adorns[root] then pcall(function() adorns[root]:Destroy() end) adorns[root] = nil end
-		if lights[root] then pcall(function() lights[root]:Destroy() end) lights[root] = nil end
+		local f = fxs[root]
+		if f then
+			for _, v in pairs(f) do pcall(function() v:Destroy() end) end
+			fxs[root] = nil
+		end
+		wipeRoot(root)
 	end
+
+	local RED = Color3.fromRGB(255, 20, 20)
 
 	local function apply(plr)
 		local ch = getChar(plr)
@@ -480,45 +576,98 @@ module("hitbox", function()
 		if not orig[root] then
 			orig[root] = {Size=root.Size, Transparency=root.Transparency, CanCollide=root.CanCollide,
 				CanTouch=root.CanTouch, CanQuery=root.CanQuery, Color=root.Color, Material=root.Material}
+			root:SetAttribute("MilkSize", root.Size)
+			root:SetAttribute("MilkTr", root.Transparency)
+			root:SetAttribute("MilkCol", root.Color)
+			root:SetAttribute("MilkMat", root.Material.Name)
 		end
+		local t = night / 5
 		local s = Vector3.new(cfg.size, cfg.size, cfg.size)
 		root.Size = s
 		root.Transparency = 0.85
-		root.Color = Color3.fromRGB(255, 0, 0)
+		root.Color = RED
 		root.Material = Enum.Material.Neon
 		root.CanCollide = false
 		root.CanTouch = true
 		root.CanQuery = true
 
-		local ad = adorns[root]
-		if not ad or not ad.Parent then
-			ad = Instance.new("BoxHandleAdornment")
+		local f = fxs[root]
+		if not f then f = {} fxs[root] = f end
+
+		-- caja que atraviesa paredes
+		if not f.box or not f.box.Parent then
+			local ad = Instance.new("BoxHandleAdornment")
+			ad.Name = "MilkBox"
 			ad.Adornee = root
 			ad.AlwaysOnTop = true
 			ad.ZIndex = 10
-			ad.Color3 = Color3.fromRGB(255, 20, 20)
-			ad.Parent = fx
-			adorns[root] = ad
+			ad.Color3 = RED
+			ad.Parent = folder3d()
+			f.box = ad
 		end
-		ad.Size = s
-		ad.Transparency = 0.6 - 0.45 * (night / 5)
+		f.box.Size = s
+		f.box.Transparency = 0.55 - 0.45 * t
 
-		local pl = lights[root]
-		if not pl or not pl.Parent then
-			pl = Instance.new("PointLight")
-			pl.Color = Color3.fromRGB(255, 40, 40)
+		-- highlight: brillo propio, no depende de la luz del mapa
+		if not f.hl or not f.hl.Parent then
+			local hl = Instance.new("Highlight")
+			hl.Name = "MilkHL"
+			hl.Adornee = root
+			hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			hl.FillColor = RED
+			hl.OutlineColor = Color3.fromRGB(255, 170, 170)
+			hl.OutlineTransparency = 0
+			hl.Parent = folder3d()
+			f.hl = hl
+		end
+		f.hl.FillTransparency = 0.6 - 0.45 * t
+
+		-- marcador de tamano fijo en pantalla: se ve a cualquier distancia y por paredes
+		if not f.bb or not f.bb.Parent then
+			local bb = Instance.new("BillboardGui")
+			bb.Name = "MilkBB"
+			bb.Adornee = root
+			bb.AlwaysOnTop = true
+			bb.Size = UDim2.fromOffset(16, 16)
+			bb.MaxDistance = math.huge
+			bb.ResetOnSpawn = false
+			local fr = Instance.new("Frame")
+			fr.Size = UDim2.fromScale(1, 1)
+			fr.BackgroundColor3 = RED
+			fr.BorderSizePixel = 0
+			fr.Rotation = 45
+			fr.Parent = bb
+			local ss = Instance.new("UIStroke", fr)
+			ss.Color = Color3.new(1, 1, 1)
+			ss.Thickness = 1.5
+			bb.Parent = root
+			f.bb = bb
+		end
+
+		-- luz roja que crece de noche
+		if not f.pl or not f.pl.Parent then
+			local pl = Instance.new("PointLight")
+			pl.Name = "MilkPL"
+			pl.Color = RED
 			pl.Shadows = false
 			pl.Parent = root
-			lights[root] = pl
+			f.pl = pl
 		end
-		pl.Range = cfg.size * 2 + 8
-		pl.Brightness = 0.4 + night * 0.9
+		f.pl.Range = cfg.size * 2 + 8
+		f.pl.Brightness = 0.6 + night * 1.2
 	end
 
 	M.restoreHit = function()
 		for root in pairs(orig) do release(root) end
-		fx:ClearAllChildren()
-		orig, adorns, lights = {}, {}, {}
+		pcall(function() fx3d:ClearAllChildren() end)
+		orig, fxs = {}, {}
+	end
+
+	-- limpia restos de una carga anterior
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local ch = plr.Character
+		local root = ch and ch:FindFirstChild("HumanoidRootPart")
+		if root then restoreFromAttrs(root) end
 	end
 
 	track(RunService.Heartbeat:Connect(function()
@@ -540,16 +689,17 @@ end)
 
 -- ===== noche gradual =====
 module("noche", function()
-	local L
 	local function restore()
+		local L = G.MilkL
 		if not L then return end
 		pcall(function()
 			Lighting.Brightness, Lighting.Ambient = L.b, L.a
 			Lighting.OutdoorAmbient, Lighting.ExposureCompensation, Lighting.ClockTime = L.o, L.e, L.c
 		end)
-		L = nil
+		G.MilkL = nil
 	end
 	M.restoreNight = restore
+	restore() -- limpia restos de una carga anterior
 
 	track(RunService.Heartbeat:Connect(function(dt)
 		if cfg.auto then
@@ -563,10 +713,11 @@ module("noche", function()
 		night += (nightTarget - night) * math.min(1, dt * 1.5)
 		if math.abs(nightTarget - night) < 0.01 then night = nightTarget end
 		if night <= 0 then restore() return end
-		if not L then
-			L = {b=Lighting.Brightness, a=Lighting.Ambient, o=Lighting.OutdoorAmbient,
+		if not G.MilkL then
+			G.MilkL = {b=Lighting.Brightness, a=Lighting.Ambient, o=Lighting.OutdoorAmbient,
 				e=Lighting.ExposureCompensation, c=Lighting.ClockTime}
 		end
+		local L = G.MilkL
 		local t, black = night / 5, Color3.new(0, 0, 0)
 		Lighting.Brightness = L.b * (1 - 0.9 * t)
 		Lighting.Ambient = L.a:Lerp(black, t * 0.85)
@@ -579,8 +730,9 @@ end)
 
 -- ===== potato =====
 module("potato", function()
-	local stash = setmetatable({}, {__mode = "k"})
-	local gen, q0 = 0, nil
+	local stash = G.MilkStash or setmetatable({}, {__mode = "k"})
+	G.MilkStash = stash
+	local gen = 0
 
 	local function setp(i, p, v)
 		pcall(function()
@@ -608,7 +760,7 @@ module("potato", function()
 		gen += 1
 		local g = gen
 		pcall(function()
-			q0 = q0 or settings().Rendering.QualityLevel
+			G.MilkQ = G.MilkQ or settings().Rendering.QualityLevel
 			settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
 		end)
 		setp(Lighting, "GlobalShadows", false)
@@ -640,27 +792,31 @@ module("potato", function()
 			for p, v in pairs(props) do pcall(function() i[p] = v end) end
 		end
 		table.clear(stash)
-		pcall(function() if q0 then settings().Rendering.QualityLevel = q0 end end)
-		q0 = nil
+		pcall(function() if G.MilkQ then settings().Rendering.QualityLevel = G.MilkQ end end)
+		G.MilkQ = nil
 	end
 
 	track(Workspace.DescendantAdded:Connect(function(d)
 		if cfg.potato then task.defer(proc, d) end
 	end))
+
+	M.potatoOff() -- limpia restos de una carga anterior
 end)
 
 -- ===== limpieza =====
-getgenv().MilkCleanup = function()
+G.MilkCleanup = function()
 	cfg.aim, cfg.hit, cfg.potato, cfg.auto = false, false, false, false
 	call("restoreHit")
 	call("potatoOff")
 	nightTarget, night = 0, 0
 	call("restoreNight")
+	pcall(function() RunService:UnbindFromRenderStep("MilkAim") end)
 	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
 	conns = {}
+	pcall(function() fx3d:Destroy() end)
 	pcall(function() gui:Destroy() end)
 end
 
 if status.Text == "cargando..." then
-	say(parented and "listo. toca un boton" or "listo (sin parent)")
+	say(parented and "listo. todo apagado" or "listo (sin parent)")
 end
